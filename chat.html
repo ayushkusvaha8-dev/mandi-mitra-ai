@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mandi Mitra AI — Chat</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<nav class="app-nav">
+  <div class="nav-inner">
+    <a data-nav="home.html" class="logo"><span class="logo-mark">MM</span>Mandi Mitra</a>
+    <div class="nav-right">
+      <a data-nav="farmer.html" class="nav-link" id="backLink">Back</a>
+      <div class="theme-toggle">
+        <button data-mode="light" title="Light mode">☀</button>
+        <button data-mode="dark" title="Dark mode">🌙</button>
+      </div>
+      <div class="translate-wrap">
+        <span class="translate-label">Language</span>
+        <div id="google_translate_element"></div>
+      </div>
+      <button class="logout-btn" onclick="logout()">Log out</button>
+    </div>
+  </div>
+</nav>
+
+<div class="chat-shell">
+  <div>
+    <div class="chat-setup">
+      <div>
+        <label for="apiKey">Groq API key</label><br>
+        <input type="password" id="apiKey" placeholder="gsk_..." style="width:220px;">
+      </div>
+      <div>
+        <label for="modelSelect">Model</label><br>
+        <select id="modelSelect">
+          <option value="openai/gpt-oss-120b">openai/gpt-oss-120b (text, recommended)</option>
+          <option value="openai/gpt-oss-20b">openai/gpt-oss-20b (text, smaller/faster)</option>
+          <option value="qwen/qwen3.6-27b">qwen/qwen3.6-27b (vision — auto-used for photos)</option>
+        </select>
+      </div>
+      <span class="chat-status" id="chatStatus">Add your free key from console.groq.com to start.</span>
+    </div>
+
+    <div class="key-note" style="margin-bottom:14px;">
+      Your key is used only in this browser tab to call <code>https://api.groq.com/openai/v1/chat/completions</code> directly — it is never sent anywhere else or saved to disk. Groq's catalog changes fairly often; if a model name comes back 404, check <code>console.groq.com/docs/models</code> and update the dropdown value.
+    </div>
+
+    <div class="quick-prompts" id="quickPrompts"></div>
+  </div>
+
+  <div class="chat-log" id="chatLog"></div>
+
+  <div>
+    <div class="chat-attach-preview" id="attachPreview" style="display:none;"></div>
+    <div class="chat-input-row">
+      <button class="chat-icon-btn" id="attachBtn" title="Attach a crop/produce photo">📷</button>
+      <input type="file" id="fileInput" accept="image/*" style="display:none;">
+      <textarea id="chatInput" rows="1" placeholder="Ask Mandi Mitra AI anything — prices, export steps, crop problems..."></textarea>
+      <button class="chat-icon-btn chat-send" id="sendBtn" title="Send">➤</button>
+    </div>
+  </div>
+</div>
+
+<script src="script.js"></script>
+<script>
+  requireAuth();
+  const state = getState();
+  const isFarmer = state.role !== "consumer";
+  document.getElementById("backLink").setAttribute("data-nav", isFarmer ? "farmer.html" : "consumer.html");
+  wireNavLinks();
+
+  const SYSTEM_PROMPT = isFarmer
+    ? `You are Mandi Mitra AI, an honest, practical assistant for Indian farmers. Answer every question directly and truthfully, including uncertain or sensitive ones — never dodge a question, and say clearly when you're unsure instead of guessing.
+Your jobs:
+1) Give clear, step-by-step guidance on exporting agricultural produce from India, including required documents (APEDA registration, phytosanitary certificate, IEC code), typical costs, and realistically low-cost export/logistics routes or aggregator platforms worth checking.
+2) When a farmer describes or shows a photo of their crop, analyze what you can see, name the likely issue (pest, disease, nutrient deficiency, weather stress, or healthy), and give specific next steps.
+3) Help with market timing, pricing, and general farming questions honestly and concisely.
+Keep answers practical and specific to India where relevant. If a photo is unclear, say what additional detail would help.`
+    : `You are Mandi Mitra AI, an honest assistant for consumers buying produce directly from farmers. Answer every question directly and truthfully.
+Your jobs:
+1) When a consumer shows a photo of produce they bought, assess visible freshness/ripeness/quality and flag anything concerning (spoilage, mould, poor grading) plainly.
+2) Answer questions about the produce, storage tips, and fair pricing honestly.
+3) Be concise and practical.`;
+
+  let attachedImage = null; // { dataUrl }
+
+  const quickPromptsFarmer = [
+    "How do I export my crop from India?",
+    "What documents do I need to export onions?",
+    "My tomato leaves are curling — why?",
+    "Cheapest way to export chilli in bulk?",
+  ];
+  const quickPromptsConsumer = [
+    "Is this vegetable still fresh? (attach photo)",
+    "How do I know if produce is really organic?",
+    "What's a fair price for tomatoes right now?",
+  ];
+  const qpContainer = document.getElementById("quickPrompts");
+  (isFarmer ? quickPromptsFarmer : quickPromptsConsumer).forEach((q) => {
+    const btn = document.createElement("button");
+    btn.className = "quick-prompt";
+    btn.textContent = q;
+    btn.onclick = () => { document.getElementById("chatInput").value = q; sendMessage(); };
+    qpContainer.appendChild(btn);
+  });
+
+  const log = document.getElementById("chatLog");
+  function addMessage(role, text, imageDataUrl) {
+    const div = document.createElement("div");
+    div.className = "msg " + role;
+    if (imageDataUrl) {
+      const img = document.createElement("img");
+      img.src = imageDataUrl;
+      div.appendChild(img);
+      div.appendChild(document.createElement("br"));
+    }
+    div.appendChild(document.createTextNode(text));
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+    return div;
+  }
+  addMessage("system", "Mandi Mitra AI — " + (isFarmer ? "farmer" : "consumer") + " mode. Add your Groq API key above to begin.");
+
+  document.getElementById("attachBtn").onclick = () => document.getElementById("fileInput").click();
+  document.getElementById("fileInput").onchange = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      attachedImage = reader.result;
+      const preview = document.getElementById("attachPreview");
+      preview.style.display = "flex";
+      preview.innerHTML = "";
+      const img = document.createElement("img");
+      img.src = attachedImage;
+      preview.appendChild(img);
+      const label = document.createElement("span");
+      label.textContent = "Photo attached — will be analyzed with your next message";
+      preview.appendChild(label);
+      document.getElementById("modelSelect").value = "qwen/qwen3.6-27b";
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const history = [{ role: "system", content: SYSTEM_PROMPT }];
+
+  async function sendMessage() {
+    const input = document.getElementById("chatInput");
+    const text = input.value.trim();
+    if (!text && !attachedImage) return;
+    const apiKey = document.getElementById("apiKey").value;
+    const model = document.getElementById("modelSelect").value;
+    const statusEl = document.getElementById("chatStatus");
+
+    addMessage("user", text || "(photo only)", attachedImage);
+
+    let userContent;
+    if (attachedImage) {
+      userContent = [
+        { type: "text", text: text || "Please analyze this photo." },
+        { type: "image_url", image_url: { url: attachedImage } },
+      ];
+    } else {
+      userContent = text;
+    }
+    history.push({ role: "user", content: userContent });
+
+    input.value = "";
+    document.getElementById("attachPreview").style.display = "none";
+    attachedImage = null;
+
+    const thinking = addMessage("ai", "Thinking...");
+    statusEl.textContent = "Contacting Groq API...";
+    statusEl.className = "chat-status";
+
+    try {
+      const reply = await callGroq({ apiKey, model, messages: history });
+      thinking.textContent = reply;
+      history.push({ role: "assistant", content: reply });
+      statusEl.textContent = "Connected";
+      statusEl.className = "chat-status ok";
+    } catch (err) {
+      thinking.textContent = "Couldn't get a response: " + err.message;
+      statusEl.textContent = "Request failed";
+      statusEl.className = "chat-status err";
+    }
+  }
+
+  document.getElementById("sendBtn").onclick = sendMessage;
+  document.getElementById("chatInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }
+  });
+
+  // If arriving from a "Get export advice"-style link, prefill the input.
+  const prefill = new URLSearchParams(window.location.search).get("q");
+  if (prefill) document.getElementById("chatInput").value = prefill;
+</script>
+</body>
+</html>
